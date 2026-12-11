@@ -1,0 +1,61 @@
+services:
+  mongo:
+    image: mongo:8.0.30-noble
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-stormimpact}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Define MONGO_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --username \"$$MONGO_INITDB_ROOT_USERNAME\" --password \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval 'db.adminCommand({ping: 1}).ok' | grep -qx 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  chrome:
+    image: selenium/standalone-chrome:4.52.0-20261101
+    shm_size: 2gb
+    environment:
+      SE_START_VNC: 'false'
+    healthcheck:
+      test: ["CMD", "/opt/bin/check-grid.sh"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  scraper:
+    image: stormimpact-scraper:local
+    build: .
+    profiles: [jobs]
+    depends_on:
+      chrome:
+        condition: service_healthy
+    environment:
+      SELENIUM_REMOTE_URL: http://chrome:4444
+      MONGO_HOST: mongo
+      MONGO_USER: ${MONGO_USER:-stormimpact}
+      MONGO_PASSWORD: ${MONGO_PASSWORD:?Define MONGO_PASSWORD in .env}
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["src.scrapers.noaa_period_scraper", "--start", "2022-01-01", "--end", "2023-12-31", "--max-days", "1"]
+
+  dashboard:
+    image: stormimpact-scraper:local
+    build: .
+    profiles: [analytics]
+    ports:
+      - "127.0.0.1:8502:8501"
+    volumes:
+      - ./data/processed:/app/data/processed:ro
+    command: ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.headless=true", "--browser.gatherUsageStats=false"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  mongo_data:
